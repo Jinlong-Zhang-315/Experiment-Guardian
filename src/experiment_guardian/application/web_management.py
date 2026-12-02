@@ -753,6 +753,11 @@ class WebManagementService:
             submission_id=row.id,
             project_id=row.project_id,
             run_manifest_id=row.run_manifest_id,
+            execution_run_id=row.execution_run_id,
+            execution_attempt_id=row.execution_attempt_id,
+            execution_evidence_mode=(
+                "LIVE_OBSERVED" if row.execution_attempt_id is not None else "POST_HOC"
+            ),
             submitted_by=row.submitted_by,
             source_agent=row.source_agent,
             status=row.status,
@@ -797,6 +802,7 @@ class WebManagementService:
                     s3_version_id=item.s3_version_id,
                     material_origin=item.material_origin.value,
                     provenance=item.provenance,
+                    capture_metadata=item.capture_metadata,
                 )
                 for item in artifacts
             ],

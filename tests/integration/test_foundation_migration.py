@@ -137,6 +137,19 @@ def test_foundation_and_plan_check_migrations_are_independently_reversible(
     assert {"material_origin", "provenance"} <= {
         item["name"] for item in inspector.get_columns("artifacts")
     }
+    assert {"execution_attempt_id", "capture_metadata"} <= {
+        item["name"] for item in inspector.get_columns("artifacts")
+    }
+    assert {"execution_run_id", "execution_attempt_id"} <= {
+        item["name"] for item in inspector.get_columns("experiment_submissions")
+    }
+    assert "uq_artifacts_execution_attempt_filename" in {
+        item["name"] for item in inspector.get_unique_constraints("artifacts")
+    }
+    assert "uq_experiment_submissions_execution_attempt" in {
+        item["name"]
+        for item in inspector.get_unique_constraints("experiment_submissions")
+    }
     assert "ix_artifact_submission_origin" in {
         item["name"] for item in inspector.get_indexes("artifacts")
     }
@@ -163,9 +176,7 @@ def test_foundation_and_plan_check_migrations_are_independently_reversible(
         "agent_action_proposals",
     } <= set(inspector.get_table_names())
     assert "current_summary_id" in {item["name"] for item in inspector.get_columns("agent_threads")}
-    assert "capability_domain" in {
-        item["name"] for item in inspector.get_columns("agent_threads")
-    }
+    assert "capability_domain" in {item["name"] for item in inspector.get_columns("agent_threads")}
     assert {
         "purpose",
         "provider",
@@ -194,10 +205,7 @@ def test_foundation_and_plan_check_migrations_are_independently_reversible(
         "validation_report",
         "diff_snapshot",
         "impact_snapshot",
-    } <= {
-        item["name"]
-        for item in inspector.get_columns("agent_policy_draft_revisions")
-    }
+    } <= {item["name"] for item in inspector.get_columns("agent_policy_draft_revisions")}
     assert {
         "source_draft_revision_id",
         "payload",
@@ -214,10 +222,7 @@ def test_foundation_and_plan_check_migrations_are_independently_reversible(
         "executed_approval_record_id",
         "executed_experiment_id",
         "execution_error",
-    } <= {
-        item["name"]
-        for item in inspector.get_columns("agent_action_proposals")
-    }
+    } <= {item["name"] for item in inspector.get_columns("agent_action_proposals")}
     assert {
         "context_id",
         "context_version",
@@ -335,8 +340,7 @@ def test_foundation_and_plan_check_migrations_are_independently_reversible(
     engine = create_engine(database_url)
     inspector = inspect(engine)
     assert not (
-        {"agent_policy_drafts", "agent_policy_draft_revisions"}
-        & set(inspector.get_table_names())
+        {"agent_policy_drafts", "agent_policy_draft_revisions"} & set(inspector.get_table_names())
     )
     assert "agent_context_summaries" in inspector.get_table_names()
     engine.dispose()

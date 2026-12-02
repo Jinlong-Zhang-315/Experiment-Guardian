@@ -34,6 +34,7 @@ experiment-guardian-mcp = "experiment_guardian.mcp_server.server:run"
 experiment-guardian-admin = "experiment_guardian.admin_cli:main"
 experiment-guardian-worker = "experiment_guardian.worker:run"
 experiment-guardian-agent-worker = "experiment_guardian.agent_worker:run"
+experiment-guardian-run = "experiment_guardian.execution_observer.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

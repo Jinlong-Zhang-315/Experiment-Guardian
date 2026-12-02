@@ -19,9 +19,9 @@ class RequestIdentity:
     token_id: UUID
     project_id: UUID | None = None
     scopes: frozenset[str] = frozenset()
-    authentication_method: Literal[
-        "API_TOKEN", "MCP_TOKEN", "WEB_SESSION", "MCP_OAUTH"
-    ] = "API_TOKEN"
+    authentication_method: Literal["API_TOKEN", "MCP_TOKEN", "WEB_SESSION", "MCP_OAUTH"] = (
+        "API_TOKEN"
+    )
     recent_authentication: bool = True
     subject: str | None = None
     client_id: str | None = None
@@ -32,3 +32,18 @@ class IdentityProvider(Protocol):
     """读取当前 MCP 请求所绑定的认证身份。"""
 
     def current_identity(self) -> RequestIdentity: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionIdentity:
+    """由 Attempt-scoped 凭据解析出的最小执行写入身份。"""
+
+    credential_id: UUID
+    attempt_id: UUID
+    execution_run_id: UUID
+    project_id: UUID
+    team_id: UUID
+    user_id: UUID
+    generation: int
+    scopes: frozenset[str]
+    expires_at: datetime

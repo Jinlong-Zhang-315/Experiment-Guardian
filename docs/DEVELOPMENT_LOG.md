@@ -51,6 +51,41 @@
 | 2026-08-01 | R18b.3 | `working tree` | Submission 材料来源与历史回放边界 |
 | 2026-08-01 | R18b.4 | `working tree` | 本地百炼思考摘要超时窗口 |
 | 2026-08-02 | R18b.5 | `working tree` | 查询契约、模型诊断与主指标修复 |
+| 2026-08-05 | R19 Plan | `working tree` | 实际执行闭环现状审计与分阶段设计 |
+
+## 2026-08-05 / R19 Plan：实验实际执行闭环设计
+
+版本：`working tree`，无数据库迁移，无业务代码修改。
+
+### 更新内容
+
+* 审计 Manifest、最终运行证据、Submission 分析、Artifact、Worker、MCP、Web 和正式确认链，
+  确认当前只覆盖运行前/运行后两个离散检查点。
+* 决定在 Manifest 与 Submission 之间新增独立执行领域切片，不复用 Submission 状态或 Agent Run。
+* 将后续工作收敛为 R19a-R19d：执行身份与状态机、本地 observer 与漂移、Artifact/Submission
+  交接、结构化验收与完整闭环。
+* 明确 observer 自动采集仍是 `LOCAL_ATTESTED`，内部 Agent 只增加只读解释能力；不引入训练
+  调度、远程 Shell、自动审批或自动确认。
+* 新增 `docs/EXPERIMENT_EXECUTION_PLAN.md`，记录领域模型、指纹、状态转换、接口、迁移、测试、
+  演示和风险控制。
+
+### 修复的问题
+
+* 本轮只完成设计和范围收敛，没有声称修复实际执行缺口。
+* 修正文档中“用户自行运行后直接提交”的架构表达，增加明确标为计划的 R19 观察层。
+
+### 验证结果
+
+* 通过源码审计确认 `RunManifest` v1/v2 已冻结预期运行快照，`FinalRunEvidence` 与 v2 不变量检查
+  只在 Submission 阶段执行。
+* 确认 Artifact 当前必须关联 Submission，且没有 checkpoint/metric-series 类型；现有 Submission
+  Worker 只处理提交后摘要与审核，不适合作为训练遥测 Worker。
+* 本轮未改 Python、数据库或 Web 代码，因此未执行回归测试。
+
+### 已知遗留项
+
+* R19a 尚未实现；数据库仍没有 ExecutionRun、Attempt、Event 或 run-scoped credential。
+* 当前运行过程仍需在结果提交后通过本地声明还原，不能声称具备持续执行感知。
 
 ## R0：需求分析与 MVP 收敛
 
@@ -2404,6 +2439,153 @@ Agent Run、ModelCall、ToolCall、Citation、Event、lease、generation 和审�
 * 历史训练缺失的原始 Git、命令和环境无法补造；正式详情现在明确展示测试夹具来源和
   `num_epoch=1` 与历史日志轮数不一致的说明。
 * 百炼错误分类只保存安全诊断元数据，不保存可能含敏感内容的上游响应正文。
+
+## 2026-08-05 / R19a：实际执行身份、Attempt 状态机与只读追溯
+
+版本：`working tree`，数据库 revision `20260805_31`。
+
+### 更新内容
+
+* 新增 `ExecutionRun / ExecutionAttempt / ExecutionEvent / ExecutionCredential`。Run 固定绑定
+  不可变 Manifest，Attempt 使用单调 generation，事件由服务端生成并形成 SHA-256 追加链。
+* 新增 Attempt-scoped `egx_` 凭据：数据库只保存哈希、前缀、权限、来源身份和 idle/absolute
+  到期时间；旧 generation、撤销凭据和跨 Attempt 使用均被拒绝。
+* 增加确定性启动/结束核对，严格解析配置并比较原文/规范哈希、Git branch/commit/diff、结构化
+  argv、运行命令、checkpoint、dataset、protocol 和环境声明。关键偏离进入 `BLOCKED`，模型不参与。
+* 新增 REST Run/Attempt 创建、启动、心跳、结束、凭据轮换和只读查询；Cookie 写请求继续经过
+  CSRF，项目权限继续实时查询 TeamMembership。
+* MCP 新增低频 `execution_prepare` 与 `execution_get`，复用现有 `manifest:create/project:read`
+  权限，未扩大远程 OAuth scope；Web 增加只读“实际执行”页和 10 秒状态刷新。
+* `.env` 示例增加心跳陈旧阈值和执行凭据 idle/absolute timeout。
+
+### 修复的问题
+
+* 启动报告与结束报告分开保存，最终核对不会覆盖启动时的偏离依据。
+* 终态请求保留受限凭据用于完全相同请求的幂等重放；心跳和不同终态内容仍由状态机拒绝。
+* 心跳使用连续 sequence 和请求哈希，同序号不同内容冲突；新 Attempt 会撤销旧 Attempt 凭据。
+* 实际 argv 与 Manifest 命令、请求 generation 与凭据 generation 均由服务端硬校验。
+* Web Session 的执行写接口复用现有 CSRF 边界，没有引入浏览器可读取的执行 Token。
+
+### 数据库迁移
+
+* revision 31 只新增四张表和索引，不回填旧 Manifest、Submission 或 Experiment，不伪造历史
+  实时执行证据。
+* 状态、generation、哈希长度和凭据期限顺序均有数据库 CHECK；已有执行记录时拒绝破坏性降级。
+
+### 验证结果
+
+* 新增 SQLite 纵向集成测试，覆盖 Run/Attempt、启动、心跳重放、成功结束、终态重放、事件链、
+  AuditLog 和配置关键偏离阻断。
+* Alembic head、ORM metadata 和 MCP 工具注册定向测试通过。
+* 前端 ESLint、21 项 Vitest 和 production build 通过；执行页测试覆盖 Attempt、核对报告和事件链。
+* Python 全量收集 383 项；完整回归执行到 100%，19 项真实云、MinIO、CockroachDB 或百炼
+  可选集成按环境开关跳过，其余 364 项通过。Ruff 全仓和 mypy 92 个源码文件通过。
+
+### 已知遗留项
+
+* R19a 尚无本地 observer/runner，执行快照仍需客户端按 REST 契约提交；自动采集属于 R19b。
+* 心跳只保存最新状态，不持久化高频时间序列；日志、指标和 checkpoint 固定版本上传属于 R19c。
+* 旧 Manifest 的 shell 字符串与 argv 采用保守精确表示，不推断 shell 等价命令。
+
+## 2026-08-05 / R19b：本地 observer 与执行期漂移检查
+
+版本：`working tree`，数据库 revision `20260805_32`。
+
+### 更新内容
+
+* 新增 `experiment-guardian-run start/continue/sync`。CLI 使用项目 API Token 创建或复用 Run，
+  本地生成 Attempt-scoped 凭据，只有服务端 PRE_START 允许后才以 `shell=False` 启动用户进程。
+* 新增框架无关采集器：严格配置、Git commit/diff、精确 argv、显式数据文件、输入 checkpoint、
+  Python/CUDA/PyTorch、可选环境锁和去序列号硬件信息均形成 `LOCAL_ATTESTED` 快照。
+* REST 新增低频 `/execution-attempts/{id}/checkpoints`。PRE_START、MID_RUN、FINAL 共用确定性
+  比较器；MID_RUN 事件进入既有 SHA-256 追加链，高频 heartbeat 仍只保存最新游标。
+* observer state 默认位于 XDG state，目录 `0700`、文件 `0600`、原子落盘且限制 16 MiB。网络中断
+  时进程继续，sequence、幂等键和终态请求保存在本地，恢复后可安全重放。
+* wrapper 转发 SIGINT/SIGTERM、保存真实退出码，并从子进程环境移除 Experiment Guardian API、
+  MCP 和执行 Token；命令中出现疑似 password/token/secret 参数名时拒绝启动。
+* Web 只读执行详情增加 heartbeat/checkpoint 游标、observer 版本、运行中核对和首次关键偏离，
+  同时固定显示 LOCAL_ATTESTED 边界；MCP 没有增加执行写工具。
+
+### 修复的问题
+
+* 运行中配置、Git diff、命令、dataset/protocol、输入 checkpoint 或显式数据指纹发生关键漂移时，
+  保存 `CRITICAL_DEVIATION`，但不远程杀进程。该状态具有粘性，最终恢复原值也不能洗掉历史。
+* 训练生成未跟踪输出不会被直接当作关键代码漂移；工作树状态变化要求解释，实际 tracked diff
+  和 commit 变化仍由确定性规则阻断。
+* 最终快照无法采集时允许提交结构化 collection issue，不再复用启动快照伪装为最终事实。
+* 旧 generation、同 sequence 不同内容、不同 observer session 和跨 Attempt 凭据继续被拒绝。
+* checkpoint 事件对超长 expected/actual 使用稳定 SHA-256，既控制事件体积又保留差异身份。
+
+### 数据库迁移
+
+* revision 32 只为 `execution_attempts` 增加 checkpoint 游标、最新快照/报告、observer 身份和关键
+  偏离粘性字段，不修改 Manifest、Submission、Artifact 或 Experiment。
+* 迁移使用 Alembic batch 模式兼容 SQLite 测试和 CockroachDB；存在 checkpoint 证据时拒绝
+  破坏性降级。本机 CockroachDB 已从 revision 30 连续升级到 revision 32，并确认 head。
+
+### 验证结果
+
+* Python 全量收集 389 项并执行到 100%；19 项真实云、MinIO、CockroachDB 或百炼可选集成按
+  环境开关跳过，其余 370 项通过。
+* observer 测试覆盖显式指纹、秘密 argv、symlink 逃逸、私有 state、实际短时子进程、checkpoint
+  幂等、中途配置漂移粘性和旧 generation 凭据拒绝。
+* 完整 SQLite Alembic 升降级测试通过；真实本地 CockroachDB upgrade 到 `20260805_32 (head)`。
+* Ruff 全仓、mypy 98 个源码文件、前端 ESLint、21 项 Vitest 和 production build 通过。
+
+### 已知遗留项
+
+* 首版只实现 wrapper。attach 无法可靠补验启动前配置、命令和进程身份，延后单独评估。
+* 本地事实仍可能被本机用户篡改，因此只能称为 LOCAL_ATTESTED，不能描述为云端证明训练正确。
+* R19b 不上传日志、指标、结果或 checkpoint，也不自动创建 Submission；固定 VersionId 材料链和
+  Submission 交接属于 R19c。
+
+## 2026-08-05 / R19c：执行 Artifact 固定版本采集与 Submission 交接
+
+版本：`working tree`，数据库 revision `20260805_33`。
+
+### 更新内容
+
+* Artifact 可先绑定 `ExecutionAttempt`，Submission 可选绑定 ExecutionRun/Attempt；数据库约束要求
+  父关联完整，并限制同一 Attempt 的 filename 和 Submission 唯一性。
+* 新增执行 Artifact prepare/finalize REST：只接受 CONFIG、RESULT、LOG、METRIC_SERIES，复用既有
+  S3/MinIO 预签名、大小/类型/SHA-256 校验和真实 VersionId 固定语义。
+* Observer 增加 `--capture-result/--capture-log/--capture-metrics/--prepare-submission`。材料先复制
+  到权限受限 spool，LOG 按 8 MiB 分块；state 保存传输进度与幂等键，`sync` 可恢复。
+* 终态 Attempt 可显式准备现有 Submission 草稿；同一 Artifact 行同时关联 Attempt 和 Submission，
+  不复制对象。既有 finalize 复用已经验证的固定版本，不读取 object key 的最新版本。
+* MCP 新增低频 `execution_submission_prepare`。Web 执行页显示材料、采集来源、固定版本和草稿关联；
+  审核页明确区分 `LIVE_OBSERVED` 与 `POST_HOC`。
+* Submission 确定性分析核对 Execution -> Attempt -> Run -> Manifest -> Project 追溯，并将运行期粘性
+  CRITICAL_DEVIATION 继续转换为 blocking CRITICAL 风险。
+
+### 修复的问题
+
+* 避免运行结束后重新上传一份同名材料造成证据身份分裂；草稿直接继承执行阶段固定 VersionId。
+* 避免网络中断后重新读取已变化的训练输出；恢复上传只读取本地不可变 spool 并复核大小和 SHA。
+* 避免把旧 post-hoc 提交描述为持续观察过的运行；旧记录不回填执行 ID，UI 固定显示 POST_HOC。
+* `--prepare-submission` 不隐含 finalize、模型分析、审批或确认；高影响状态仍由既有服务和人工决定。
+
+### 数据库迁移
+
+* revision 33 为 `experiment_submissions` 增加可空成对 execution ID，为 `artifacts` 放宽
+  `submission_id` 并增加 `execution_attempt_id/capture_metadata`、父关联 CHECK、唯一约束和索引。
+* 旧 Submission/Artifact 无需回填。存在执行 Artifact 或执行绑定 Submission 时，revision 33 拒绝
+  破坏性降级。
+
+### 验证结果
+
+* 新增纵向集成测试覆盖执行材料声明、云端固定版本、终态交接、RESULT 指标读取及 finalize 不再次
+  inspect 最新对象；旧 submission finalize、Web 管理和 API 回归通过。
+* Observer 测试覆盖 CONFIG 自动采集、8 MiB 日志分块、RESULT/METRIC_SERIES、`0600` spool 和
+  checkpoint 不上传；MCP 工具目录契约已同步。
+* SQLite Alembic 从基础 revision 到 head 的升降级测试通过；Ruff 定向检查、前端 TypeScript build、
+  ESLint 和 Vitest 通过。完整 Python/真实 CockroachDB/MinIO 验收结果在本轮最终验证后补记。
+
+### 已知遗留项
+
+* R19c 不上传 checkpoint，不实现 multipart；仅保留输入/恢复 checkpoint 的路径和 SHA-256 证据。
+* Observer 仍是 wrapper，不支持为已启动进程补造 PRE_START 事实。
+* outcome acceptance、跨 Attempt 稳定性、只读 Agent 执行解释和 Compose 完整演示属于 R19d。
 
 ## 新日志模板
 

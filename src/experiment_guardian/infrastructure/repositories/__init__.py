@@ -4,6 +4,9 @@ from experiment_guardian.infrastructure.repositories.agent import (
     AgentRunClaim,
     SqlAlchemyAgentRepository,
 )
+from experiment_guardian.infrastructure.repositories.executions import (
+    SqlAlchemyExecutionRepository,
+)
 from experiment_guardian.infrastructure.repositories.governance import (
     SqlAlchemyGovernanceRepository,
 )
@@ -22,6 +25,7 @@ __all__ = [
     "AgentRunClaim",
     "SqlAlchemyAgentRepository",
     "SqlAlchemyGovernanceRepository",
+    "SqlAlchemyExecutionRepository",
     "SqlAlchemyPlanCheckRepository",
     "SqlAlchemyProjectRepository",
     "SqlAlchemySubmissionRepository",

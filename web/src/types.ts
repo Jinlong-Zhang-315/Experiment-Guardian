@@ -108,6 +108,9 @@ export interface SubmissionMaterialProvenance {
 export interface Submission {
   submission_id: string;
   run_manifest_id: string;
+  execution_run_id?: string;
+  execution_attempt_id?: string;
+  execution_evidence_mode?: "LIVE_OBSERVED" | "POST_HOC";
   submitted_by: string;
   source_agent: string;
   status: string;
@@ -127,6 +130,7 @@ export interface Submission {
     cloud_hash_verified: boolean;
     material_origin?: MaterialProvenance["classification"];
     provenance?: MaterialProvenance;
+    capture_metadata?: Record<string, unknown>;
   }>;
   created_at: string;
   updated_at: string;
@@ -183,6 +187,122 @@ export interface ExperimentDetail extends Omit<Experiment, "detail_level"> {
 }
 
 export interface Page<T> { items: T[]; next_cursor?: string }
+
+export type ExecutionRunStatus =
+  | "READY" | "AWAITING_EXPLANATION" | "RUNNING" | "RETRY_PENDING"
+  | "SUCCEEDED" | "FAILED" | "TERMINATED" | "BLOCKED";
+
+export type ExecutionAttemptStatus =
+  | "CREATED" | "AWAITING_EXPLANATION" | "RUNNING" | "SUCCEEDED"
+  | "FAILED" | "TERMINATED" | "LOST" | "BLOCKED";
+
+export interface ExecutionConformanceReport {
+  stage: "EXECUTION_START" | "EXECUTION_MID_RUN" | "EXECUTION_FINAL";
+  status: "CONSISTENT" | "NON_CRITICAL_CHANGE" | "NEEDS_EXPLANATION" | "CRITICAL_DEVIATION";
+  expected_snapshot_hash: string;
+  observed_snapshot_hash: string;
+  checks: Array<{
+    code: string;
+    field_path: string;
+    outcome: string;
+    expected?: unknown;
+    actual?: unknown;
+    message: string;
+    blocking: boolean;
+    evidence_type: string;
+    evidence_source: string;
+  }>;
+  deviation_explanation?: string;
+  allowed_to_start: boolean;
+}
+
+export interface ExecutionAttempt {
+  attempt_id: string;
+  execution_run_id: string;
+  attempt_number: number;
+  generation: number;
+  status: ExecutionAttemptStatus;
+  effective_status: ExecutionAttemptStatus;
+  heartbeat_stale: boolean;
+  start_conformance_status?: string;
+  start_conformance_report?: ExecutionConformanceReport;
+  final_conformance_status?: string;
+  final_conformance_report?: ExecutionConformanceReport;
+  resume_from_attempt_id?: string;
+  resume_checkpoint_sha256?: string;
+  last_heartbeat_sequence: number;
+  last_heartbeat_observed_at?: string;
+  last_heartbeat_at?: string;
+  last_checkpoint_sequence: number;
+  last_checkpoint_observed_at?: string;
+  last_checkpoint_at?: string;
+  latest_checkpoint_conformance_status?: string;
+  latest_checkpoint_conformance_report?: ExecutionConformanceReport;
+  critical_deviation_detected: boolean;
+  first_critical_deviation_at?: string;
+  observer_session_id?: string;
+  observer_tool?: string;
+  observer_version?: string;
+  started_at?: string;
+  ended_at?: string;
+  exit_code?: number;
+  failure_reason?: string;
+  retry_planned: boolean;
+  artifacts: Array<{
+    artifact_id: string;
+    filename: string;
+    artifact_type: "CONFIG" | "RESULT" | "LOG" | "METRIC_SERIES";
+    mime_type: string;
+    size_bytes: number;
+    sha256: string;
+    material_origin: "CURRENT_RUN";
+    capture: {
+      capture_kind: string;
+      source_reference: string;
+      observed_at: string;
+      chunk_index?: number;
+      byte_start?: number;
+      byte_end?: number;
+    };
+    cloud_hash_verified: boolean;
+    version_id?: string;
+    verified_at?: string;
+  }>;
+  submission_id?: string;
+  created_at: string;
+}
+
+export interface ExecutionRun {
+  execution_run_id: string;
+  project_id: string;
+  run_manifest_id: string;
+  manifest_hash: string;
+  created_by: string;
+  status: ExecutionRunStatus;
+  expected_snapshot_hash: string;
+  current_generation: number;
+  attempts: ExecutionAttempt[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ExecutionEvent {
+  event_id: string;
+  execution_run_id: string;
+  attempt_id?: string;
+  sequence: number;
+  generation: number;
+  event_type: string;
+  payload: Record<string, unknown>;
+  previous_event_hash?: string;
+  event_hash: string;
+  created_at: string;
+}
+
+export interface ExecutionRunDetail extends ExecutionRun {
+  expected_snapshot: Record<string, unknown>;
+  events: ExecutionEvent[];
+}
 
 export type AgentThreadStatus = "ACTIVE" | "ARCHIVED";
 export type AgentThreadOrigin = "WEB" | "EXTERNAL_MCP";

@@ -14,6 +14,10 @@ def test_p0_tables_are_registered() -> None:
         "plan_checks",
         "approval_records",
         "run_manifests",
+        "execution_runs",
+        "execution_attempts",
+        "execution_events",
+        "execution_credentials",
         "experiment_submissions",
         "artifacts",
         "experiments",
@@ -33,6 +37,42 @@ def test_formal_experiment_has_traceability_foreign_keys() -> None:
     assert "experiment_submissions.id" in foreign_key_targets
     assert "run_manifests.id" in foreign_key_targets
     assert "project_contexts.id" in foreign_key_targets
+
+
+def test_execution_tables_keep_manifest_trace_and_state_constraints() -> None:
+    run = Base.metadata.tables["execution_runs"]
+    attempt = Base.metadata.tables["execution_attempts"]
+    event = Base.metadata.tables["execution_events"]
+    credential = Base.metadata.tables["execution_credentials"]
+
+    assert "run_manifests.id" in {item.target_fullname for item in run.foreign_keys}
+    assert {
+        "start_snapshot",
+        "start_conformance_report",
+        "final_snapshot",
+        "final_conformance_report",
+        "latest_checkpoint_snapshot",
+        "latest_checkpoint_conformance_report",
+        "critical_deviation_detected",
+        "observer_session_id",
+        "retry_planned",
+    } <= set(attempt.columns.keys())
+    assert {"uq_execution_event_run_sequence", "uq_execution_event_run_idempotency"} <= {
+        item.name for item in event.constraints
+    }
+    assert {
+        "ck_execution_runs_execution_run_status_valid",
+    } <= {item.name for item in run.constraints}
+    assert {
+        "ck_execution_attempts_execution_attempt_status_valid",
+        "ck_execution_attempts_execution_attempt_start_conformance_valid",
+        "ck_execution_attempts_execution_attempt_final_conformance_valid",
+        "ck_execution_attempts_execution_attempt_checkpoint_conformance_valid",
+        "ck_execution_attempts_execution_attempt_checkpoint_sequence_nonnegative",
+    } <= {item.name for item in attempt.constraints}
+    assert "ck_execution_credentials_execution_credential_expiry_order" in {
+        item.name for item in credential.constraints
+    }
 
 
 def test_version_and_evidence_snapshots_are_persisted() -> None:
@@ -179,9 +219,7 @@ def test_memory_has_structured_vector_filters() -> None:
         "content_sha256",
     } <= set(memory.columns.keys())
     assert memory.columns["embedding"].type.dimension == 1024
-    assert "uq_memories_experiment_type" in {
-        constraint.name for constraint in memory.constraints
-    }
+    assert "uq_memories_experiment_type" in {constraint.name for constraint in memory.constraints}
 
 
 def test_exploratory_experiment_cannot_be_baseline() -> None:

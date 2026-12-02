@@ -92,6 +92,14 @@ class Settings(BaseSettings):
     database_queue_poll_interval_seconds: float = Field(default=1.0, ge=0.1, le=60)
     database_queue_batch_size: int = Field(default=10, ge=1, le=100)
 
+    execution_heartbeat_stale_seconds: int = Field(default=180, ge=30, le=3600)
+    execution_credential_idle_seconds: int = Field(
+        default=24 * 60 * 60, ge=300, le=7 * 24 * 60 * 60
+    )
+    execution_credential_absolute_seconds: int = Field(
+        default=30 * 24 * 60 * 60, ge=3600, le=90 * 24 * 60 * 60
+    )
+
     llm_provider: Literal["bedrock", "bailian"] = "bedrock"
     bedrock_summary_model_id: str = ""
     bedrock_embedding_model_id: str = "amazon.titan-embed-text-v2:0"
@@ -161,6 +169,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_deployment_backends(self) -> "Settings":
+        if self.execution_credential_idle_seconds > self.execution_credential_absolute_seconds:
+            raise ValueError("EXECUTION_CREDENTIAL_IDLE_SECONDS 不能超过绝对有效期")
         pricing = (
             self.agent_input_cost_per_million_tokens,
             self.agent_output_cost_per_million_tokens,
@@ -171,9 +181,7 @@ class Settings(BaseSettings):
             required_agent = (
                 {
                     "BAILIAN_API_KEY": (
-                        self.bailian_api_key.get_secret_value()
-                        if self.bailian_api_key
-                        else ""
+                        self.bailian_api_key.get_secret_value() if self.bailian_api_key else ""
                     ),
                     "BAILIAN_BASE_URL": self.bailian_base_url,
                     "BAILIAN_AGENT_MODEL": self.bailian_agent_model,

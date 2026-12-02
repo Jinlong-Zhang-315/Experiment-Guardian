@@ -48,6 +48,8 @@ async def capabilities() -> CapabilitiesResponse:
             "project_get_context",
             "experiment_check_plan",
             "run_manifest_create",
+            "execution_prepare",
+            "execution_get",
             "submission_prepare",
             "submission_finalize",
             "submission_get_status",

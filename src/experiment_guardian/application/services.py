@@ -163,13 +163,18 @@ def _strip_default_material_provenance(value: Any) -> Any:
         return value
     normalized: dict[str, Any] = {}
     for key, item in value.items():
-        if key == "provenance" and isinstance(item, dict) and item == {
-            "classification": "UNSPECIFIED",
-            "source_reference": None,
-            "source_sha256": None,
-            "derivation_method": None,
-            "note": None,
-        }:
+        if (
+            key == "provenance"
+            and isinstance(item, dict)
+            and item
+            == {
+                "classification": "UNSPECIFIED",
+                "source_reference": None,
+                "source_sha256": None,
+                "derivation_method": None,
+                "note": None,
+            }
+        ):
             continue
         normalized[key] = _strip_default_material_provenance(item)
     return normalized
@@ -189,6 +194,10 @@ class _PreparedArtifact:
     sha256: str
     s3_key: str
     provenance: MaterialProvenance
+    cloud_hash_verified: bool = False
+    version_id: str | None = None
+    verified_at: datetime | None = None
+    verification_evidence: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +219,7 @@ class _FinalizeSnapshot:
     project_id: UUID
     declaration_hash: str
     artifacts: tuple[_PreparedArtifact, ...]
+    preverified: bool = False
 
 
 class GuardianApplication:
@@ -979,8 +989,7 @@ class GuardianApplication:
                                 "status": submission.status.value,
                                 "artifact_ids": [str(item.id) for item in artifacts],
                                 "material_origins": {
-                                    item.filename: item.material_origin.value
-                                    for item in artifacts
+                                    item.filename: item.material_origin.value for item in artifacts
                                 },
                                 "token_id": str(identity.token_id),
                                 "source_agent": submission.source_agent,
@@ -1191,7 +1200,11 @@ class GuardianApplication:
         if isinstance(initial, SubmissionFinalizeResult):
             return self._attach_submission_analysis(initial)
 
-        result = self._inspect_submission_artifacts(initial)
+        result = (
+            self._preverified_finalize_result(initial)
+            if initial.preverified
+            else self._inspect_submission_artifacts(initial)
+        )
         if result.verification_result is UploadVerificationResult.FAILED:
             return run_with_serialization_retry(
                 lambda: self._persist_failed_finalization(
@@ -1334,9 +1347,7 @@ class GuardianApplication:
                     raise ConflictError("相同 Idempotency-Key 的 finalize 操作仍在处理")
 
             processing_error = (
-                submission.processing_error
-                if isinstance(submission.processing_error, dict)
-                else {}
+                submission.processing_error if isinstance(submission.processing_error, dict) else {}
             )
             manually_recoverable_provider_failure = bool(
                 submission.status is SubmissionStatus.FAILED
@@ -1359,12 +1370,16 @@ class GuardianApplication:
             if submission.status is not SubmissionStatus.RECEIVED:
                 raise ConflictError("当前 Submission 状态不允许 finalize")
             artifacts = self._submissions.list_artifacts(session, submission.id)
-            prepared = self._validate_finalize_artifacts(artifacts)
+            prepared = self._validate_finalize_artifacts(
+                artifacts,
+                allow_preverified=submission.execution_attempt_id is not None,
+            )
             return _FinalizeSnapshot(
                 submission_id=submission.id,
                 project_id=submission.project_id,
                 declaration_hash=self._artifact_declaration_hash(prepared),
                 artifacts=prepared,
+                preverified=all(item.cloud_hash_verified for item in prepared),
             )
 
     def _resume_verified_analysis(
@@ -1542,6 +1557,51 @@ class GuardianApplication:
             retryable=False,
             artifact_verifications=receipts,
             verified_at=datetime.now(UTC),
+        )
+
+    @staticmethod
+    def _preverified_finalize_result(
+        snapshot: _FinalizeSnapshot,
+    ) -> SubmissionFinalizeResult:
+        """将执行阶段已经固定的对象回执复用于 Submission，不重新读取最新对象版本。"""
+
+        receipts: list[ArtifactVerificationReceipt] = []
+        for artifact in snapshot.artifacts:
+            if (
+                not artifact.cloud_hash_verified
+                or not artifact.version_id
+                or not artifact.verified_at
+            ):
+                raise ConflictError("执行 Artifact 的固定版本验证状态不完整")
+            evidence = artifact.verification_evidence or {}
+            raw_value = evidence.get("value")
+            value: dict[str, Any] = raw_value if isinstance(raw_value, dict) else {}
+            receipts.append(
+                ArtifactVerificationReceipt(
+                    artifact_id=artifact.id,
+                    filename=artifact.filename,
+                    artifact_type=artifact.artifact_type,
+                    content_length=artifact.size_bytes,
+                    content_type=artifact.mime_type,
+                    checksum_sha256=artifact.sha256,
+                    etag=value.get("etag"),
+                    version_id=artifact.version_id,
+                    last_modified=value.get("last_modified"),
+                    verified_at=artifact.verified_at,
+                    evidence_source=str(
+                        evidence.get("source")
+                        or f"execution_artifact:{artifact.id}:version:{artifact.version_id}"
+                    ),
+                )
+            )
+        return SubmissionFinalizeResult(
+            submission_id=snapshot.submission_id,
+            project_id=snapshot.project_id,
+            verification_result=UploadVerificationResult.PASS,
+            status=SubmissionStatus.UPLOAD_VERIFIED,
+            retryable=False,
+            artifact_verifications=receipts,
+            verified_at=max(item.verified_at for item in receipts),
         )
 
     @staticmethod
@@ -1903,7 +1963,10 @@ class GuardianApplication:
             if lock_artifacts
             else self._submissions.list_artifacts(session, submission.id)
         )
-        prepared = self._validate_finalize_artifacts(artifacts)
+        prepared = self._validate_finalize_artifacts(
+            artifacts,
+            allow_preverified=snapshot.preverified,
+        )
         if self._artifact_declaration_hash(prepared) != snapshot.declaration_hash:
             raise ConflictError("Artifact 声明在 S3 复核期间已发生变化")
         return artifacts
@@ -1911,8 +1974,13 @@ class GuardianApplication:
     @staticmethod
     def _validate_finalize_artifacts(
         artifacts: Sequence[Artifact],
+        *,
+        allow_preverified: bool = False,
     ) -> tuple[_PreparedArtifact, ...]:
-        if not artifacts or any(item.cloud_hash_verified for item in artifacts):
+        if not artifacts:
+            raise ConflictError("Submission 的 Artifact 验证状态不完整")
+        verification_states = {item.cloud_hash_verified for item in artifacts}
+        if len(verification_states) != 1 or (True in verification_states and not allow_preverified):
             raise ConflictError("Submission 的 Artifact 验证状态不完整")
         counts = {
             artifact_type: sum(item.artifact_type is artifact_type for item in artifacts)
@@ -1930,6 +1998,10 @@ class GuardianApplication:
                 sha256=item.sha256,
                 s3_key=item.s3_key,
                 provenance=MaterialProvenance.model_validate(item.provenance),
+                cloud_hash_verified=item.cloud_hash_verified,
+                version_id=item.s3_version_id,
+                verified_at=item.verified_at,
+                verification_evidence=item.verification_evidence,
             )
             for item in artifacts
         )

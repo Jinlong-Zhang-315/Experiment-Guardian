@@ -38,10 +38,32 @@ from experiment_guardian.infrastructure.models import (
 from experiment_guardian.infrastructure.security import IssuedToken
 
 OWNER_API_SCOPES = frozenset(
-    {"plan:approve", "project:initialize", "submission:review"}
+    {
+        "execution:create",
+        "execution:read",
+        "execution:start",
+        "plan:approve",
+        "project:initialize",
+        "submission:review",
+    }
 )
-OWNER_PROJECT_API_SCOPES = frozenset({"plan:approve", "submission:review"})
-RESEARCHER_API_SCOPES = frozenset({"submission:review"})
+OWNER_PROJECT_API_SCOPES = frozenset(
+    {
+        "execution:create",
+        "execution:read",
+        "execution:start",
+        "plan:approve",
+        "submission:review",
+    }
+)
+RESEARCHER_API_SCOPES = frozenset(
+    {
+        "execution:create",
+        "execution:read",
+        "execution:start",
+        "submission:review",
+    }
+)
 OWNER_MCP_SCOPES = frozenset(
     {
         "experiment:check",
@@ -198,9 +220,7 @@ def _issue_mcp_token(args: argparse.Namespace) -> dict[str, Any]:
         project = session.get(Project, UUID(args.project_id))
         if owner is None or project is None:
             raise ConflictError("Owner 或项目不存在")
-        owner_member = session.get(
-            TeamMember, {"team_id": project.team_id, "user_id": owner.id}
-        )
+        owner_member = session.get(TeamMember, {"team_id": project.team_id, "user_id": owner.id})
         if owner_member is None or owner_member.role is not TeamRole.OWNER:
             raise AuthorizationError("只有项目团队 Owner 可以签发 MCP Token")
         member_email = (getattr(args, "member_email", None) or args.owner_email).strip().lower()
@@ -212,9 +232,7 @@ def _issue_mcp_token(args: argparse.Namespace) -> dict[str, Any]:
         )
         if user is None or member is None:
             raise ConflictError("目标用户不是项目团队成员")
-        scopes = (
-            OWNER_MCP_SCOPES if member.role is TeamRole.OWNER else RESEARCHER_MCP_SCOPES
-        )
+        scopes = OWNER_MCP_SCOPES if member.role is TeamRole.OWNER else RESEARCHER_MCP_SCOPES
         issued = get_token_service().issue(
             session,
             user_id=user.id,
@@ -243,9 +261,7 @@ def _add_researcher(args: argparse.Namespace) -> dict[str, Any]:
         project = session.get(Project, UUID(args.project_id))
         if owner is None or project is None:
             raise ConflictError("Owner 或项目不存在")
-        owner_member = session.get(
-            TeamMember, {"team_id": project.team_id, "user_id": owner.id}
-        )
+        owner_member = session.get(TeamMember, {"team_id": project.team_id, "user_id": owner.id})
         if owner_member is None or owner_member.role is not TeamRole.OWNER:
             raise AuthorizationError("只有项目团队 Owner 可以添加 Researcher")
 
@@ -282,9 +298,7 @@ def _issue_api_token(args: argparse.Namespace) -> dict[str, Any]:
         project = session.get(Project, UUID(args.project_id))
         if owner is None or project is None:
             raise ConflictError("Owner 或项目不存在")
-        owner_member = session.get(
-            TeamMember, {"team_id": project.team_id, "user_id": owner.id}
-        )
+        owner_member = session.get(TeamMember, {"team_id": project.team_id, "user_id": owner.id})
         if owner_member is None or owner_member.role is not TeamRole.OWNER:
             raise AuthorizationError("只有项目团队 Owner 可以签发 API Token")
         user = session.scalar(
@@ -298,9 +312,7 @@ def _issue_api_token(args: argparse.Namespace) -> dict[str, Any]:
         if user is None or member is None:
             raise ConflictError("目标用户不是项目团队成员")
         scopes = (
-            OWNER_PROJECT_API_SCOPES
-            if member.role is TeamRole.OWNER
-            else RESEARCHER_API_SCOPES
+            OWNER_PROJECT_API_SCOPES if member.role is TeamRole.OWNER else RESEARCHER_API_SCOPES
         )
         issued = get_token_service().issue(
             session,
@@ -343,9 +355,7 @@ def _require_project_owner(session: Any, owner_email: str, project_id: str) -> t
 
 
 def _register_mcp_oauth_client(args: argparse.Namespace) -> dict[str, Any]:
-    requested_scopes = {
-        item.strip() for item in args.scopes.split(",") if item.strip()
-    }
+    requested_scopes = {item.strip() for item in args.scopes.split(",") if item.strip()}
     # FastMCP 当前把 Protected Resource Metadata 中声明的 scope 同时作为全局请求门槛。
     # R14 因而固定使用完整七 scope；具体工具仍在应用层逐项检查，避免 CLI 产生无法登录的
     # “子集客户端”。后续若 SDK 支持按工具声明 scope，再单独开放最小权限客户端。
@@ -478,9 +488,7 @@ def build_parser() -> argparse.ArgumentParser:
     bootstrap_local.add_argument("--email")
     bootstrap_local.add_argument("--name", default="Local Owner")
     bootstrap_local.add_argument("--team-name", default="Local Experiment Team")
-    bootstrap_local.add_argument(
-        "--project-config", default="examples/project-initialize.json"
-    )
+    bootstrap_local.add_argument("--project-config", default="examples/project-initialize.json")
     bootstrap_local.set_defaults(handler=_bootstrap_local)
 
     bootstrap = subparsers.add_parser("bootstrap-owner")
@@ -523,9 +531,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_oauth.add_argument("--project-id", required=True)
     register_oauth.add_argument("--client-id", required=True)
     register_oauth.add_argument("--name", required=True)
-    register_oauth.add_argument(
-        "--scopes", default=",".join(sorted(MCP_APPLICATION_SCOPES))
-    )
+    register_oauth.add_argument("--scopes", default=",".join(sorted(MCP_APPLICATION_SCOPES)))
     register_oauth.set_defaults(handler=_register_mcp_oauth_client)
 
     revoke_oauth = subparsers.add_parser("revoke-mcp-oauth-client")

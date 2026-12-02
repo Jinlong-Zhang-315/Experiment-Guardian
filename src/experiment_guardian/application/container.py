@@ -6,6 +6,8 @@ from experiment_guardian.application.action_proposals import ActionProposalServi
 from experiment_guardian.application.agent import AgentConversationService
 from experiment_guardian.application.agent_observability import AgentObservabilityService
 from experiment_guardian.application.agent_tools import AgentToolRegistry
+from experiment_guardian.application.execution_artifacts import ExecutionArtifactService
+from experiment_guardian.application.executions import ExecutionService
 from experiment_guardian.application.experiment_plans import ExperimentPlanService
 from experiment_guardian.application.experiments import (
     ExperimentQueryService,
@@ -46,6 +48,7 @@ from experiment_guardian.infrastructure.mcp_oauth import (
 )
 from experiment_guardian.infrastructure.repositories import (
     SqlAlchemyAgentRepository,
+    SqlAlchemyExecutionRepository,
     SqlAlchemyGovernanceRepository,
     SqlAlchemyPlanCheckRepository,
     SqlAlchemyProjectRepository,
@@ -115,6 +118,39 @@ def get_workflow_repository() -> SqlAlchemyWorkflowRepository:
 @lru_cache(maxsize=1)
 def get_agent_repository() -> SqlAlchemyAgentRepository:
     return SqlAlchemyAgentRepository()
+
+
+@lru_cache(maxsize=1)
+def get_execution_repository() -> SqlAlchemyExecutionRepository:
+    return SqlAlchemyExecutionRepository()
+
+
+@lru_cache(maxsize=1)
+def get_execution_service() -> ExecutionService:
+    settings = get_settings()
+    return ExecutionService(
+        get_session_factory(),
+        get_project_repository(),
+        get_execution_repository(),
+        get_submission_repository(),
+        heartbeat_stale_seconds=settings.execution_heartbeat_stale_seconds,
+        credential_idle_seconds=settings.execution_credential_idle_seconds,
+        credential_absolute_seconds=settings.execution_credential_absolute_seconds,
+    )
+
+
+@lru_cache(maxsize=1)
+def get_execution_artifact_service() -> ExecutionArtifactService:
+    settings = get_settings()
+    return ExecutionArtifactService(
+        get_session_factory(),
+        get_project_repository(),
+        get_execution_repository(),
+        get_submission_repository(),
+        get_governance_repository(),
+        get_artifact_storage(),
+        settings.s3_presign_expires_seconds,
+    )
 
 
 @lru_cache(maxsize=1)

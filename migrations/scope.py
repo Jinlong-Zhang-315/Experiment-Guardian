@@ -21,6 +21,9 @@ SUBMISSION_ANALYSIS_TABLES = frozenset(
     {"submission_risks", "workflow_jobs", "outbox_events", "submission_embeddings"}
 )
 FORMAL_EXPERIMENT_TABLES = frozenset({"experiments", "experiment_metrics", "memories"})
+EXECUTION_TABLES = frozenset(
+    {"execution_runs", "execution_attempts", "execution_events", "execution_credentials"}
+)
 WEB_AUTH_TABLES = frozenset({"web_sessions", "oidc_transactions"})
 MCP_OAUTH_TABLES = frozenset({"mcp_oauth_clients", "mcp_oauth_grants"})
 POLICY_NARRATIVE_TABLES = frozenset({"policy_narratives"})
@@ -53,6 +56,7 @@ MIGRATED_TABLES = (
     | SUBMISSION_PREPARE_TABLES
     | SUBMISSION_ANALYSIS_TABLES
     | FORMAL_EXPERIMENT_TABLES
+    | EXECUTION_TABLES
     | WEB_AUTH_TABLES
     | MCP_OAUTH_TABLES
     | POLICY_NARRATIVE_TABLES

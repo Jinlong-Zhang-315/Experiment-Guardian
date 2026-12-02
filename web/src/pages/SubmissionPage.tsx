@@ -72,9 +72,13 @@ export function SubmissionPage() {
           {selected && (
             <section className="detail-panel">
               <div className="detail-title">
-                <div><Badge value={selected.status} /> <Badge value={selected.workflow_status} /></div>
+                <div><Badge value={selected.status} /> <Badge value={selected.workflow_status} /> <Badge value={selected.execution_evidence_mode ?? "POST_HOC"} /></div>
                 <code>{selected.submission_id}</code>
               </div>
+
+              <p className="evidence-boundary"><AlertTriangle aria-hidden /> {selected.execution_evidence_mode === "LIVE_OBSERVED"
+                ? `该草稿绑定实际执行 Run ${selected.execution_run_id} / Attempt ${selected.execution_attempt_id}；对象固定版本由云端验证，运行环境与本地行为仍属于 LOCAL_ATTESTED。`
+                : "该草稿没有绑定实际执行 Attempt，属于 POST_HOC 材料提交；不能据此声称系统持续观察了原始运行。"}</p>
 
               {provenance && (provenance.contains_non_current_material
                 || provenance.contains_unspecified_material) && (
@@ -132,6 +136,7 @@ export function SubmissionPage() {
                         {item.artifact_type} · {Math.ceil(item.size_bytes / 1024)} KiB · {item.material_origin ?? "UNSPECIFIED"}
                       </small>
                       {item.provenance?.note && <small>{item.provenance.note}</small>}
+                      {typeof item.capture_metadata?.source_reference === "string" && <small>采集来源：{item.capture_metadata.source_reference}</small>}
                     </span>
                     <button
                       className="icon-button"

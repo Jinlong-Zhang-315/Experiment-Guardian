@@ -15,6 +15,8 @@ from starlette.responses import JSONResponse
 
 from experiment_guardian.application.container import (
     get_agent_conversation_service,
+    get_execution_artifact_service,
+    get_execution_service,
     get_experiment_plan_service,
     get_guardian_use_cases,
     get_identity_provider,
@@ -37,6 +39,10 @@ from experiment_guardian.domain.contracts import (
     SubmissionPrepareCommand,
 )
 from experiment_guardian.domain.enums import ConfigFormat, ExperimentStatus, SubmittedRunStatus
+from experiment_guardian.domain.execution import (
+    ExecutionRunCreateRequest,
+    ExecutionSubmissionPrepareRequest,
+)
 from experiment_guardian.domain.experiment_plan import (
     ExperimentPlanEvidence,
     ExperimentPlanRevisionRequest,
@@ -180,6 +186,65 @@ def run_manifest_create(plan_check_id: str, idempotency_key: str) -> dict[str, A
     identity = get_identity_provider().current_identity()
     result = get_guardian_use_cases().run_manifest_create(
         plan_check_id=UUID(plan_check_id),
+        identity=identity,
+        idempotency_key=UUID(idempotency_key),
+    )
+    return result.model_dump(mode="json")
+
+
+@mcp.tool()
+def execution_prepare(
+    project_id: str,
+    run_manifest_id: str,
+    idempotency_key: str,
+) -> dict[str, Any]:
+    """为不可变 Manifest 创建实际执行记录；不会启动训练，也不会签发任意 Shell 权限。"""
+
+    identity = get_identity_provider().current_identity()
+    result = get_execution_service().create_run(
+        project_id=UUID(project_id),
+        request=ExecutionRunCreateRequest(run_manifest_id=UUID(run_manifest_id)),
+        identity=identity,
+        idempotency_key=UUID(idempotency_key),
+    )
+    return result.model_dump(mode="json")
+
+
+@mcp.tool()
+def execution_get(
+    execution_run_id: str,
+    after_event_sequence: int = 0,
+    event_limit: int = 100,
+) -> dict[str, Any]:
+    """读取实际执行状态、Attempt 和追加式事件；不会改变执行状态。"""
+
+    identity = get_identity_provider().current_identity()
+    result = get_execution_service().get_run_for_mcp(
+        run_id=UUID(execution_run_id),
+        identity=identity,
+        after_event_sequence=max(after_event_sequence, 0),
+        event_limit=min(max(event_limit, 1), 100),
+    )
+    return result.model_dump(mode="json")
+
+
+@mcp.tool()
+def execution_submission_prepare(
+    project_id: str,
+    execution_run_id: str,
+    execution_attempt_id: str,
+    idempotency_key: str,
+    source_agent: str,
+) -> dict[str, Any]:
+    """将终态 Attempt 的固定版本执行材料交接为草稿；不会 finalize、审批或确认实验。"""
+
+    identity = get_identity_provider().current_identity()
+    result = get_execution_artifact_service().prepare_submission(
+        project_id=UUID(project_id),
+        run_id=UUID(execution_run_id),
+        request=ExecutionSubmissionPrepareRequest(
+            attempt_id=UUID(execution_attempt_id), source_agent=source_agent
+        ),
         identity=identity,
         idempotency_key=UUID(idempotency_key),
     )

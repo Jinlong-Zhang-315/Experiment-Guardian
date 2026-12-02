@@ -141,6 +141,16 @@ def test_bailian_dimension_must_match_fixed_vector_schema() -> None:
         Settings.model_validate(_local_settings(bailian_embedding_dimension=1536))
 
 
+def test_execution_credential_idle_timeout_cannot_exceed_absolute_timeout() -> None:
+    with pytest.raises(ValidationError, match="EXECUTION_CREDENTIAL_IDLE_SECONDS"):
+        Settings.model_validate(
+            _local_settings(
+                execution_credential_idle_seconds=7200,
+                execution_credential_absolute_seconds=3600,
+            )
+        )
+
+
 def test_agent_configuration_is_conditional_and_uses_a_separate_model_slot() -> None:
     disabled = Settings.model_validate(_local_settings(agent_enabled=False))
     assert disabled.bailian_agent_model == ""
@@ -186,6 +196,4 @@ def test_local_agent_rejects_bedrock_and_partial_pricing() -> None:
             )
         )
     with pytest.raises(ValidationError, match="费率必须同时配置"):
-        Settings.model_validate(
-            _local_settings(agent_input_cost_per_million_tokens="1")
-        )
+        Settings.model_validate(_local_settings(agent_input_cost_per_million_tokens="1"))

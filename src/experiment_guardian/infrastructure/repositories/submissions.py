@@ -56,6 +56,34 @@ class SqlAlchemySubmissionRepository:
         )
 
     @staticmethod
+    def list_attempt_artifacts(
+        session: Session, attempt_id: UUID, *, for_update: bool = False
+    ) -> list[Artifact]:
+        statement = (
+            select(Artifact)
+            .where(Artifact.execution_attempt_id == attempt_id)
+            .order_by(Artifact.artifact_type, Artifact.filename)
+        )
+        if for_update:
+            statement = statement.with_for_update()
+        return list(session.scalars(statement).all())
+
+    @staticmethod
+    def get_artifact(session: Session, artifact_id: UUID) -> Artifact | None:
+        return session.get(Artifact, artifact_id)
+
+    @staticmethod
+    def get_execution_submission(
+        session: Session, attempt_id: UUID, *, for_update: bool = False
+    ) -> ExperimentSubmission | None:
+        statement = select(ExperimentSubmission).where(
+            ExperimentSubmission.execution_attempt_id == attempt_id
+        )
+        if for_update:
+            statement = statement.with_for_update()
+        return session.scalar(statement)
+
+    @staticmethod
     def list_analysis_candidates(
         session: Session, *, project_id: UUID, exclude_submission_id: UUID
     ) -> list[ExperimentSubmission]:

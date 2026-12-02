@@ -267,9 +267,7 @@ def test_bootstrap_local_is_idempotent_and_creates_real_owner_project(
     project_config = tmp_path / "project.json"
     project_config.write_text(initial_request().model_dump_json(), encoding="utf-8")
     monkeypatch.setattr(admin_cli, "get_session_factory", lambda: foundation_session_factory)
-    monkeypatch.setattr(
-        admin_cli, "get_project_administration_service", lambda: administration
-    )
+    monkeypatch.setattr(admin_cli, "get_project_administration_service", lambda: administration)
     monkeypatch.setattr(
         admin_cli,
         "get_settings",
@@ -331,7 +329,7 @@ def test_admin_cli_adds_researcher_and_issues_project_api_token(
         str(token["access_token"]), audience=TokenAudience.API
     )
     assert added["role"] == TeamRole.RESEARCHER.value
-    assert token["scopes"] == ["submission:review"]
+    assert token["scopes"] == sorted(admin_cli.RESEARCHER_API_SCOPES)
     assert authenticated.project_id == initialized.project_id
     assert authenticated.scopes == admin_cli.RESEARCHER_API_SCOPES
 

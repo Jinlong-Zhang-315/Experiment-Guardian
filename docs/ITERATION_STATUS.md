@@ -1,8 +1,8 @@
 # Experiment Guardian 迭代实现与计划
 
-更新时间：2026-08-01
-当前完成轮次：R18b.3 Submission 材料来源与历史回放边界
-下一步：使用 TDSM 历史回放样本验收来源标签、摘要和审核展示，再按实际结果决定是否调整风险等级
+更新时间：2026-08-05
+当前完成轮次：R19c 执行 Artifact 固定版本采集与现有 Submission 交接
+下一步：R19d 结构化结果验收、只读 Agent 解释和完整本地闭环；详细设计见 `EXPERIMENT_EXECUTION_PLAN.md`
 
 本文维护每轮交付和紧邻下一步。详细修改见 `DEVELOPMENT_LOG.md`，当前文本框架图见
 `ARCHITECTURE.md`。
@@ -48,6 +48,38 @@
 | R18b.3 | Submission 材料来源 | 完成 | Artifact/最终证据来源、派生绑定、摘要回执与 Web 固定披露 |
 | R18b.4 | 百炼思考摘要超时 | 完成 | 180 秒读取窗口、300 秒 Worker 租约、真实 Submission 恢复 |
 | R18b.5 | 查询契约与模型诊断 | 完成 | 条件 Schema、错误分类、FULL provenance、主指标修复 |
+| R19 Plan | 实际执行闭环设计 | 完成 | Run/Attempt/Event、observer、Artifact 交接与验收语义 |
+| R19a | 执行身份与状态机 | 完成 | Manifest 绑定、幂等事件、generation、REST/MCP/Web 只读追溯 |
+| R19b | 本地 observer 与漂移检查 | 完成 | fail-closed wrapper、自动指纹、断线 journal、三检查点 |
+| R19c | 执行 Artifact 与 Submission 交接 | 完成 | 固定版本材料、断点采集、显式草稿交接、POST_HOC 兼容 |
+| R19d | 结果验收与完整闭环 | 计划 | 结构化验收、只读 Agent 解释、Compose E2E |
+
+## R19：实际执行闭环路线
+
+R19 不把 Experiment Guardian 改造成训练调度平台。新领域切片位于不可变 Run Manifest 与现有
+Submission 之间，以 `ExecutionRun -> ExecutionAttempt -> ExecutionEvent/Artifact` 表达用户自行
+启动的真实过程。observer 自动采集的事实继续标记 `LOCAL_ATTESTED`；服务端只把事件顺序、对象
+哈希、固定 VersionId 和数据库追溯标记为 `CLOUD_VERIFIED`。
+
+R19a 先建立状态机和追溯；R19b 交付显式 wrapper observer 和漂移检查；R19c 已复用
+Artifact/Submission 完成固定版本材料交接；R19d 最后增加结构化验收、只读 Agent 解释和完整演示。
+任何阶段都不增加远程 Shell、自动审批、自动确认或训练任务调度。完整模型、迁移和验收门见
+`EXPERIMENT_EXECUTION_PLAN.md`。
+
+R19b 首版刻意不做 attach：只有 wrapper 能可靠保存 PRE_START、精确 argv、信号和退出码。已启动
+进程不能补造运行前事实；attach 在 wrapper 真实使用稳定后再单独评估，不阻塞 R19c。
+
+### R19c 已交付边界
+
+* revision 33 让 Artifact 可先绑定 ExecutionAttempt，再在草稿交接时关联现有 Submission；旧记录
+  保持 `submission_id` 关系并显示为 `POST_HOC`。
+* Observer 显式采集 CONFIG、RESULT、8 MiB LOG chunk 和 JSONL/CSV 指标序列，先写入私有 spool，
+  再通过预签名 URL 上传；journal 保存幂等键和传输进度以支持 `sync`。
+* 服务端验证大小、类型、SHA-256 和真实 VersionId。交接复用同一 Artifact 行和固定版本，不复制
+  对象，不读取 object key 的可变最新版本。
+* `--prepare-submission`、Web 按钮和 MCP `execution_submission_prepare` 只创建草稿；既有 finalize、
+  Worker 风险分析和人工确认继续独立执行。
+* checkpoint 本轮只保留路径/哈希证据，不上传模型文件；不实现 attach、远程控制或自动确认。
 
 ## R15：内部实验治理 Agent 路线
 
@@ -455,10 +487,9 @@
 
 ## 唯一下一步
 
-使用 TDSM 的 `TEST_FIXTURE + HISTORICAL_SOURCE + DERIVED_FROM_LOG` 样本实际走一次
-Submission 闭环，核对 Coding Agent 填参、摘要复述和 Web 审核认知。来源目前只负责准确披露，
-不自动改变审核资格；是否把特定来源组合提升为 HIGH/阻断规则，应基于验收结果单独决定。
-在没有更广数据前不删除 `GENERAL` 历史兼容模式。
+实施 R19d：先为 Intent 增加向后兼容的可选结构化 acceptance policy，再以确定性代码分别计算
+execution validity 和 outcome assessment，最后只为内部 Agent 增加只读解释工具并完成真实本地
+闭环。不得把模型建议作为验收事实，也不得改变现有 Submission 人工确认规则。
 
 ## 每轮更新规则
 

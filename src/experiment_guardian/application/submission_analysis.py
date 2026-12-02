@@ -17,6 +17,7 @@ from experiment_guardian.domain.contracts import SubmissionAnalysisReceipt
 from experiment_guardian.domain.enums import (
     ArtifactType,
     EvidenceType,
+    ExecutionAttemptStatus,
     RiskSeverity,
     SubmissionStatus,
     SubmittedRunStatus,
@@ -37,6 +38,8 @@ from experiment_guardian.domain.submission_analysis import (
     parse_submitted_result,
 )
 from experiment_guardian.infrastructure.models import (
+    ExecutionAttempt,
+    ExecutionRun,
     ExperimentSubmission,
     PlanCheck,
     ProjectContext,
@@ -317,6 +320,69 @@ class SubmissionAnalysisService:
                     return
 
                 findings: list[dict[str, Any]] = []
+                execution_validation: dict[str, Any] = {"mode": "POST_HOC"}
+                if submission.execution_attempt_id is not None:
+                    execution_run = session.get(ExecutionRun, submission.execution_run_id)
+                    execution_attempt = session.get(
+                        ExecutionAttempt, submission.execution_attempt_id
+                    )
+                    trace_valid = bool(
+                        execution_run is not None
+                        and execution_attempt is not None
+                        and execution_run.project_id == submission.project_id
+                        and execution_run.run_manifest_id == manifest.id
+                        and execution_attempt.execution_run_id == execution_run.id
+                    )
+                    execution_validation = {
+                        "mode": "LIVE_OBSERVED",
+                        "execution_run_id": str(submission.execution_run_id),
+                        "execution_attempt_id": str(submission.execution_attempt_id),
+                        "trace_valid": trace_valid,
+                        "critical_deviation_detected": (
+                            execution_attempt.critical_deviation_detected
+                            if execution_attempt is not None
+                            else None
+                        ),
+                    }
+                    if not trace_valid:
+                        findings.append(
+                            self._finding(
+                                code="EXECUTION_TRACE_INVALID",
+                                field_path="submission.execution_attempt_id",
+                                current=str(submission.execution_attempt_id),
+                                expected="Attempt -> Run -> Manifest -> Project",
+                                message="实际执行追溯链与 Submission 不一致",
+                            )
+                        )
+                    elif execution_attempt is not None:
+                        expected_attempt_status = (
+                            ExecutionAttemptStatus.SUCCEEDED
+                            if submission.declared_experiment_status is SubmittedRunStatus.COMPLETED
+                            else None
+                        )
+                        if (
+                            expected_attempt_status is not None
+                            and execution_attempt.status is not expected_attempt_status
+                        ):
+                            findings.append(
+                                self._finding(
+                                    code="EXECUTION_RESULT_STATUS_MISMATCH",
+                                    field_path="execution_attempt.status",
+                                    current=execution_attempt.status.value,
+                                    expected=expected_attempt_status.value,
+                                    message="实际执行终态与 RESULT 状态不一致",
+                                )
+                            )
+                        if execution_attempt.critical_deviation_detected:
+                            findings.append(
+                                self._finding(
+                                    code="EXECUTION_CRITICAL_DEVIATION",
+                                    field_path="execution_attempt.critical_deviation_detected",
+                                    current=True,
+                                    expected=False,
+                                    message="实际执行期间记录过不可消除的关键偏离",
+                                )
+                            )
                 self._compare(
                     findings,
                     code="MANIFEST_HASH_MISMATCH",
@@ -480,9 +546,11 @@ class SubmissionAnalysisService:
                         "result_status",
                         "result_metrics",
                         "primary_metric",
+                        "execution_trace",
                         *(["approved_plan_invariants"] if invariant_report else []),
                     ],
                     "findings": findings,
+                    "execution_validation": execution_validation,
                 }
                 self._complete_step(
                     submission,

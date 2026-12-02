@@ -717,6 +717,10 @@ class SubmissionArtifactInput(ContractModel):
             },
             ArtifactType.RESULT: {".json": {"application/json"}},
             ArtifactType.LOG: {".txt": {"text/plain"}},
+            ArtifactType.METRIC_SERIES: {
+                ".jsonl": {"application/x-ndjson"},
+                ".csv": {"text/csv"},
+            },
             ArtifactType.NOTE: {".md": {"text/markdown"}},
             ArtifactType.MANIFEST: {".json": {"application/json"}},
         }

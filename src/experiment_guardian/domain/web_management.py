@@ -127,12 +127,16 @@ class ArtifactWebView(ContractModel):
     s3_version_id: str | None = None
     material_origin: str
     provenance: dict[str, Any]
+    capture_metadata: dict[str, Any] | None = None
 
 
 class SubmissionWebView(ContractModel):
     submission_id: UUID
     project_id: UUID
     run_manifest_id: UUID
+    execution_run_id: UUID | None = None
+    execution_attempt_id: UUID | None = None
+    execution_evidence_mode: Literal["LIVE_OBSERVED", "POST_HOC"] = "POST_HOC"
     submitted_by: UUID
     source_agent: str
     status: SubmissionStatus

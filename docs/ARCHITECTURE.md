@@ -1,6 +1,6 @@
 # Experiment Guardian 当前框架图
 
-更新时间：2026-08-01
+更新时间：2026-08-05
 当前实现：v1.0.0 / R18b.5 查询契约与模型诊断加固
 
 R17 外部协作与发布路线已收口。R18 收窄内部 Agent 上下文和工具暴露，不修改正式治理链；
@@ -171,16 +171,19 @@ src/experiment_guardian/
 |   +-- web.py                  四页读取、策略发布、下载 URL、查询
 |   +-- plan_checks.py          Owner 计划决定
 |   +-- submissions.py          草稿最终决定
+|   +-- executions.py           Run/Attempt/心跳/结束、Artifact 与 Submission 交接 API
 |   +-- agent.py                Thread/Message/Run/SSE/retry API
 |                               + Policy Draft and Action Proposal API
 |
-+-- mcp_server/server.py        七个正式治理 + 六个外部协作 + 身份诊断 + HTTP health
++-- mcp_server/server.py        九个正式治理 + 六个外部协作 + 身份诊断 + HTTP health
 |
 +-- application/
 |   +-- web_auth.py             Cognito/local_owner、Session、CSRF、撤销
 |   +-- web_management.py       页面读取、版本发布、Artifact 下载
 |   +-- services.py             Context/Plan/Manifest/Submission 主线
 |   +-- experiments.py          正式确认与结构化/向量查询
+|   +-- executions.py           Manifest 绑定、执行身份、状态机和确定性核对
+|   +-- execution_artifacts.py  执行材料固定版本与既有 Submission 草稿交接
 |   +-- submission_analysis.py  可恢复确定性分析
 |   +-- material_provenance.py Artifact/最终证据来源的确定性汇总
 |   +-- async_summary.py        Outbox/SQS/摘要
@@ -196,6 +199,7 @@ src/experiment_guardian/
 |   +-- policy_narrative.py     结构化策略来源哈希与确定性 Markdown
 |   +-- policy_draft.py         草稿 schema、严格 diff、校验与候选说明
 |   +-- action_proposal.py      提案 digest、确认/取消契约和展示状态
+|   +-- execution.py            执行快照、核对报告和状态转换纯函数
 |
 +-- infrastructure/
 |   +-- cognito.py              人类 OIDC Provider adapter
@@ -205,8 +209,10 @@ src/experiment_guardian/
 |   +-- queue.py                SQS/DatabaseOutboxQueue adapters
 |   +-- bedrock.py/bailian.py   摘要、embedding 与 AgentChatModel adapters
 |   +-- repositories/agent.py   Agent event/claim/lease/generation persistence
+|   +-- repositories/executions.py Run/Attempt/Event/Credential persistence
 |
 +-- workflows/                  LangGraph 固定拓扑，DB 游标负责恢复
++-- execution_observer/         指纹/Artifact 显式采集、REST、wrapper、spool 和私有 journal
 +-- worker.py                   批量轮询、可租约/可恢复 Worker
 +-- agent_worker.py             独立 Agent Worker
 +-- admin_cli.py                本地幂等初始化/成员/token/MCP client 管理
@@ -218,6 +224,7 @@ demo/r14/                       最终演示输入文件
 scripts/verify_r14_deployment.py 公开部署认证/发现验收
 scripts/verify_r16_local.py      本地 RC 与可选真实百炼只读验收
 scripts/verify_r17d_local.py     v1.0.0 本地公共接口 + 真实百炼强制发布门
+examples/observer_fixture.py     R19b 30 秒通用进程验收夹具
 ```
 
 依赖方向保持：接口层 -> 应用层 -> 领域层；基础设施实现应用端口。前端不重新计算风险、
@@ -392,7 +399,7 @@ parallel release regressions
   |-- DatabaseOutboxQueue: claim/lease/generation/retry/dead-letter
   |-- Agent CockroachDB: concurrent claim/recovery/idempotency
   |-- Playwright: desktop/mobile invariant checkpoint visibility
-  +-- migration head: 20260802_30
+  +-- migration head: 20260805_32
 ```
 
 ## 数据关系
@@ -410,6 +417,10 @@ User(cognito_sub)
   |                            |      +--0..1 ApprovalRecord
   +--< McpOAuthGrant           |      +--0..1 ExperimentPlanDecision
          |                     |      +--0..1 RunManifest(schema v1/v2, immutable)
+         |                     |             +--< ExecutionRun(generation/expected snapshot)
+         |                     |                    +--< ExecutionAttempt(start/final snapshot)
+         |                     |                    |      +--< ExecutionCredential(hash/scopes/expiry)
+         |                     |                    +--< ExecutionEvent(append-only hash chain)
          |                     |
          +-- McpOAuthClient ---+--< ExperimentSubmission
               one project      |      +--< Artifact(S3 VersionId/evidence/material provenance)
@@ -511,6 +522,41 @@ External Coding Agent plan
 -> final Submission evidence is checked again against fixed CONFIG, Manifest and approved invariants
 -> blocking deviations cannot be confirmed as formal Experiment
 ```
+
+## R19 实际执行切片
+
+R19a-R19c 已在 Manifest 与 Submission 之间加入实际执行观察层，不接管训练：
+
+```text
+Run Manifest (approved expectation, immutable)
+   |
+   v
+ExecutionRun (Manifest-bound expected snapshot + generation)
+   +-- ExecutionAttempt #1 -- start/final snapshot + latest heartbeat
+   |       +-- failed, terminated or lost
+   +-- ExecutionAttempt #2 -- explicit retry or checkpoint resume
+   |       +-- attempt-scoped hashed credential
+   |       +-- PRE_START / MID_RUN / FINAL deterministic conformance checks
+   |       +-- observer session + heartbeat/checkpoint recovery cursors
+   +-- ExecutionEvent -- server-authored append-only hash chain
+   |       +-- Artifact -- CONFIG/RESULT/LOG chunks/METRIC_SERIES
+   |                         +-- SHA-256 + immutable object VersionId
+   v
+existing Submission (explicit handoff; same Artifact rows and versions)
+   -> existing analysis / risk / human confirmation
+   -> existing formal Experiment
+
+MCP execution_prepare/get/execution_submission_prepare -> low-frequency governance operations
+REST Attempt telemetry + Artifact prepare/finalize -> scoped execution credential
+experiment-guardian-run wrapper -> explicit process + bounded private journal/artifact spool
+Web actual-execution page -> Run/Attempt/drift/event/artifact timeline + explicit draft handoff
+
+Old Submission -> POST_HOC; execution-bound Submission -> LIVE_OBSERVED. Checkpoint remains path/hash
+evidence and is not uploaded in R19c. Observer attach remains deferred; no remote shell, GPU scheduling,
+automatic finalize, approval or confirmation exists.
+```
+
+详细分期、迁移和兼容策略见 `EXPERIMENT_EXECUTION_PLAN.md`。
 
 ## 不在框架内
 

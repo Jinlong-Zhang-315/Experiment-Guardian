@@ -48,6 +48,9 @@ from experiment_guardian.domain.enums import (
     ConstraintSource,
     ContextStatus,
     EvidenceType,
+    ExecutionAttemptStatus,
+    ExecutionConformanceStatus,
+    ExecutionRunStatus,
     ExperimentMode,
     ExperimentPlanDecisionType,
     ExperimentPlanRevisionAuthor,
@@ -508,9 +511,7 @@ class RunManifest(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
             "project_id", "idempotency_key", name="uq_run_manifests_project_idempotency"
         ),
         UniqueConstraint("project_id", "manifest_hash", name="uq_run_manifests_project_hash"),
-        CheckConstraint(
-            "schema_version IN (1, 2)", name="run_manifest_schema_version_supported"
-        ),
+        CheckConstraint("schema_version IN (1, 2)", name="run_manifest_schema_version_supported"),
     )
 
     schema_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
@@ -542,6 +543,224 @@ class RunManifest(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     created_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
 
 
+class ExecutionRun(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """一个绑定单一 Manifest 的逻辑实际执行。"""
+
+    __tablename__ = "execution_runs"
+    __table_args__ = (
+        UniqueConstraint(
+            "created_by", "idempotency_key", name="uq_execution_runs_creator_idempotency"
+        ),
+        Index("ix_execution_runs_project_updated", "project_id", "updated_at"),
+        Index("ix_execution_runs_manifest_created", "run_manifest_id", "created_at"),
+        CheckConstraint("current_generation >= 0", name="execution_run_generation_nonnegative"),
+        CheckConstraint(
+            "status IN ('READY', 'AWAITING_EXPLANATION', 'RUNNING', 'RETRY_PENDING', "
+            "'SUCCEEDED', 'FAILED', 'TERMINATED', 'BLOCKED')",
+            name="execution_run_status_valid",
+        ),
+        CheckConstraint(
+            "length(expected_snapshot_hash) = 64",
+            name="execution_run_expected_hash_length",
+        ),
+    )
+
+    team_id: Mapped[UUID] = mapped_column(ForeignKey("teams.id"), nullable=False)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    run_manifest_id: Mapped[UUID] = mapped_column(ForeignKey("run_manifests.id"), nullable=False)
+    created_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    idempotency_key: Mapped[UUID] = mapped_column(nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[ExecutionRunStatus] = mapped_column(
+        enum_column(ExecutionRunStatus, "execution_run_status", length=32), nullable=False
+    )
+    current_generation: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    expected_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    expected_snapshot_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_activity_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class ExecutionAttempt(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """逻辑执行中的一次真实进程启动或恢复尝试。"""
+
+    __tablename__ = "execution_attempts"
+    __table_args__ = (
+        UniqueConstraint(
+            "execution_run_id", "attempt_number", name="uq_execution_attempt_run_number"
+        ),
+        UniqueConstraint(
+            "execution_run_id", "generation", name="uq_execution_attempt_run_generation"
+        ),
+        UniqueConstraint(
+            "execution_run_id", "idempotency_key", name="uq_execution_attempt_run_idempotency"
+        ),
+        Index("ix_execution_attempts_run_created", "execution_run_id", "created_at"),
+        Index("ix_execution_attempts_status_heartbeat", "status", "last_heartbeat_at"),
+        CheckConstraint("attempt_number >= 1", name="execution_attempt_number_positive"),
+        CheckConstraint("generation >= 1", name="execution_attempt_generation_positive"),
+        CheckConstraint(
+            "last_heartbeat_sequence >= 0",
+            name="execution_attempt_heartbeat_sequence_nonnegative",
+        ),
+        CheckConstraint(
+            "last_checkpoint_sequence >= 0",
+            name="execution_attempt_checkpoint_sequence_nonnegative",
+        ),
+        CheckConstraint(
+            "status IN ('CREATED', 'AWAITING_EXPLANATION', 'RUNNING', 'SUCCEEDED', "
+            "'FAILED', 'TERMINATED', 'LOST', 'BLOCKED')",
+            name="execution_attempt_status_valid",
+        ),
+        CheckConstraint(
+            "start_conformance_status IS NULL OR start_conformance_status IN "
+            "('CONSISTENT', 'NON_CRITICAL_CHANGE', 'NEEDS_EXPLANATION', "
+            "'CRITICAL_DEVIATION')",
+            name="execution_attempt_start_conformance_valid",
+        ),
+        CheckConstraint(
+            "final_conformance_status IS NULL OR final_conformance_status IN "
+            "('CONSISTENT', 'NON_CRITICAL_CHANGE', 'NEEDS_EXPLANATION', "
+            "'CRITICAL_DEVIATION')",
+            name="execution_attempt_final_conformance_valid",
+        ),
+        CheckConstraint(
+            "latest_checkpoint_conformance_status IS NULL OR "
+            "latest_checkpoint_conformance_status IN "
+            "('CONSISTENT', 'NON_CRITICAL_CHANGE', 'NEEDS_EXPLANATION', "
+            "'CRITICAL_DEVIATION')",
+            name="execution_attempt_checkpoint_conformance_valid",
+        ),
+    )
+
+    execution_run_id: Mapped[UUID] = mapped_column(ForeignKey("execution_runs.id"), nullable=False)
+    created_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    attempt_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    idempotency_key: Mapped[UUID] = mapped_column(nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[ExecutionAttemptStatus] = mapped_column(
+        enum_column(ExecutionAttemptStatus, "execution_attempt_status", length=32),
+        nullable=False,
+    )
+    start_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    start_snapshot_hash: Mapped[str | None] = mapped_column(String(64))
+    final_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    final_snapshot_hash: Mapped[str | None] = mapped_column(String(64))
+    start_conformance_status: Mapped[ExecutionConformanceStatus | None] = mapped_column(
+        enum_column(
+            ExecutionConformanceStatus,
+            "execution_start_conformance_status",
+            length=32,
+        )
+    )
+    start_conformance_report: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    final_conformance_status: Mapped[ExecutionConformanceStatus | None] = mapped_column(
+        enum_column(
+            ExecutionConformanceStatus,
+            "execution_final_conformance_status",
+            length=32,
+        )
+    )
+    final_conformance_report: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    deviation_explanation: Mapped[str | None] = mapped_column(Text)
+    resume_from_attempt_id: Mapped[UUID | None] = mapped_column(ForeignKey("execution_attempts.id"))
+    resume_checkpoint_sha256: Mapped[str | None] = mapped_column(String(64))
+    retry_reason: Mapped[str | None] = mapped_column(Text)
+    last_heartbeat_sequence: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_heartbeat_request_hash: Mapped[str | None] = mapped_column(String(64))
+    last_heartbeat_observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_checkpoint_sequence: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_checkpoint_request_hash: Mapped[str | None] = mapped_column(String(64))
+    last_checkpoint_observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_checkpoint_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    latest_checkpoint_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    latest_checkpoint_snapshot_hash: Mapped[str | None] = mapped_column(String(64))
+    latest_checkpoint_conformance_status: Mapped[ExecutionConformanceStatus | None] = mapped_column(
+        enum_column(
+            ExecutionConformanceStatus,
+            "execution_checkpoint_conformance_status",
+            length=32,
+        )
+    )
+    latest_checkpoint_conformance_report: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    critical_deviation_detected: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
+    first_critical_deviation_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    observer_session_id: Mapped[UUID | None] = mapped_column()
+    observer_tool: Mapped[str | None] = mapped_column(String(100))
+    observer_version: Mapped[str | None] = mapped_column(String(50))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    exit_code: Mapped[int | None] = mapped_column(Integer)
+    failure_reason: Mapped[str | None] = mapped_column(Text)
+    retry_planned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+
+class ExecutionEvent(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """服务端生成的追加式执行生命周期事件。"""
+
+    __tablename__ = "execution_events"
+    __table_args__ = (
+        UniqueConstraint("execution_run_id", "sequence", name="uq_execution_event_run_sequence"),
+        UniqueConstraint(
+            "execution_run_id", "idempotency_key", name="uq_execution_event_run_idempotency"
+        ),
+        Index("ix_execution_events_run_created", "execution_run_id", "created_at"),
+        CheckConstraint("sequence >= 1", name="execution_event_sequence_positive"),
+        CheckConstraint("generation >= 0", name="execution_event_generation_nonnegative"),
+        CheckConstraint("length(event_hash) = 64", name="execution_event_hash_length"),
+    )
+
+    execution_run_id: Mapped[UUID] = mapped_column(ForeignKey("execution_runs.id"), nullable=False)
+    attempt_id: Mapped[UUID | None] = mapped_column(ForeignKey("execution_attempts.id"))
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    event_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    idempotency_key: Mapped[UUID] = mapped_column(nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    previous_event_hash: Mapped[str | None] = mapped_column(String(64))
+    event_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class ExecutionCredential(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """只保存哈希的 Attempt-scoped 执行凭据。"""
+
+    __tablename__ = "execution_credentials"
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_execution_credentials_token_hash"),
+        Index("ix_execution_credentials_attempt_active", "attempt_id", "revoked_at"),
+        CheckConstraint("generation >= 1", name="execution_credential_generation_positive"),
+        CheckConstraint("length(token_hash) = 64", name="execution_credential_token_hash_length"),
+        CheckConstraint(
+            "expires_at <= absolute_expires_at",
+            name="execution_credential_expiry_order",
+        ),
+    )
+
+    attempt_id: Mapped[UUID] = mapped_column(ForeignKey("execution_attempts.id"), nullable=False)
+    execution_run_id: Mapped[UUID] = mapped_column(ForeignKey("execution_runs.id"), nullable=False)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    team_id: Mapped[UUID] = mapped_column(ForeignKey("teams.id"), nullable=False)
+    issued_to_user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    issued_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    token_prefix: Mapped[str] = mapped_column(String(16), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_auth_method: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_credential_id: Mapped[UUID] = mapped_column(nullable=False)
+    scopes: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    absolute_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoke_reason: Mapped[str | None] = mapped_column(String(500))
+
+
 class ExperimentSubmission(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "experiment_submissions"
     __table_args__ = (
@@ -555,10 +774,22 @@ class ExperimentSubmission(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "declared_experiment_status IN ('COMPLETED', 'FAILED')",
             name="submission_declared_status_final",
         ),
+        CheckConstraint(
+            "(execution_run_id IS NULL AND execution_attempt_id IS NULL) OR "
+            "(execution_run_id IS NOT NULL AND execution_attempt_id IS NOT NULL)",
+            name="submission_execution_trace_pair",
+        ),
+        UniqueConstraint(
+            "execution_attempt_id", name="uq_experiment_submissions_execution_attempt"
+        ),
     )
 
     project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id"), nullable=False)
     run_manifest_id: Mapped[UUID] = mapped_column(ForeignKey("run_manifests.id"), nullable=False)
+    execution_run_id: Mapped[UUID | None] = mapped_column(ForeignKey("execution_runs.id"))
+    execution_attempt_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("execution_attempts.id")
+    )
     submitted_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
     source_agent: Mapped[str] = mapped_column(String(300), nullable=False)
     idempotency_key: Mapped[UUID] = mapped_column(nullable=False)
@@ -700,18 +931,27 @@ class Artifact(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     __tablename__ = "artifacts"
     __table_args__ = (
         UniqueConstraint("submission_id", "filename", name="uq_artifacts_submission_filename"),
+        UniqueConstraint(
+            "execution_attempt_id", "filename", name="uq_artifacts_execution_attempt_filename"
+        ),
         UniqueConstraint("s3_key", name="uq_artifacts_s3_key"),
         CheckConstraint(
             "size_bytes > 0 AND size_bytes <= 20971520",
             name="artifact_size_limit",
         ),
         CheckConstraint("length(sha256) = 64", name="artifact_sha256_length"),
+        CheckConstraint(
+            "submission_id IS NOT NULL OR execution_attempt_id IS NOT NULL",
+            name="artifact_parent_required",
+        ),
         Index("ix_artifact_submission_type", "submission_id", "artifact_type"),
         Index("ix_artifact_submission_origin", "submission_id", "material_origin"),
+        Index("ix_artifact_execution_attempt_type", "execution_attempt_id", "artifact_type"),
     )
 
-    submission_id: Mapped[UUID] = mapped_column(
-        ForeignKey("experiment_submissions.id"), nullable=False
+    submission_id: Mapped[UUID | None] = mapped_column(ForeignKey("experiment_submissions.id"))
+    execution_attempt_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("execution_attempts.id")
     )
     experiment_id: Mapped[UUID | None] = mapped_column(ForeignKey("experiments.id"))
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -728,6 +968,7 @@ class Artifact(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         nullable=False,
     )
     provenance: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    capture_metadata: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     cloud_hash_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     verification_evidence: Mapped[dict[str, Any] | None] = mapped_column(JSON)
@@ -1059,9 +1300,7 @@ class AgentRun(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     auth_session_id: Mapped[UUID | None] = mapped_column(ForeignKey("web_sessions.id"))
     auth_access_token_id: Mapped[UUID | None] = mapped_column(ForeignKey("access_tokens.id"))
-    auth_oauth_grant_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("mcp_oauth_grants.id")
-    )
+    auth_oauth_grant_id: Mapped[UUID | None] = mapped_column(ForeignKey("mcp_oauth_grants.id"))
     auth_scopes_snapshot: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     auth_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     trigger_message_id: Mapped[UUID] = mapped_column(
@@ -1113,9 +1352,7 @@ class ExperimentPlan(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     team_id: Mapped[UUID] = mapped_column(ForeignKey("teams.id"), nullable=False)
     project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id"), nullable=False)
     created_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
-    source_thread_id: Mapped[UUID] = mapped_column(
-        ForeignKey("agent_threads.id"), nullable=False
-    )
+    source_thread_id: Mapped[UUID] = mapped_column(ForeignKey("agent_threads.id"), nullable=False)
     status: Mapped[ExperimentPlanStatus] = mapped_column(
         enum_column(ExperimentPlanStatus, "experiment_plan_status", length=32),
         nullable=False,
@@ -1187,9 +1424,7 @@ class ExperimentPlanReview(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         ForeignKey("experiment_plan_revisions.id"), nullable=False
     )
     source_run_id: Mapped[UUID] = mapped_column(ForeignKey("agent_runs.id"), nullable=False)
-    final_message_id: Mapped[UUID] = mapped_column(
-        ForeignKey("agent_messages.id"), nullable=False
-    )
+    final_message_id: Mapped[UUID] = mapped_column(ForeignKey("agent_messages.id"), nullable=False)
     hard_check: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     semantic_review: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     candidate_invariants: Mapped[list[Any]] = mapped_column(JSON, nullable=False)
@@ -1217,9 +1452,7 @@ class ExperimentPlanDecision(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         ForeignKey("experiment_plan_revisions.id"), nullable=False
     )
     decided_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
-    decided_session_id: Mapped[UUID] = mapped_column(
-        ForeignKey("web_sessions.id"), nullable=False
-    )
+    decided_session_id: Mapped[UUID] = mapped_column(ForeignKey("web_sessions.id"), nullable=False)
     decision: Mapped[ExperimentPlanDecisionType] = mapped_column(
         enum_column(ExperimentPlanDecisionType, "experiment_plan_decision", length=32),
         nullable=False,
@@ -1388,9 +1621,7 @@ class AgentPolicyDraft(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         enum_column(PolicyDraftStatus, "agent_policy_draft_status", length=16),
         nullable=False,
     )
-    base_context_id: Mapped[UUID] = mapped_column(
-        ForeignKey("project_contexts.id"), nullable=False
-    )
+    base_context_id: Mapped[UUID] = mapped_column(ForeignKey("project_contexts.id"), nullable=False)
     base_context_version: Mapped[int] = mapped_column(Integer, nullable=False)
     base_intent_id: Mapped[UUID] = mapped_column(
         ForeignKey("experiment_intents.id"), nullable=False
@@ -1429,9 +1660,7 @@ class AgentPolicyDraftRevision(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         CheckConstraint("length(pending_state_hash) = 64", name="pending_state_hash_length"),
     )
 
-    draft_id: Mapped[UUID] = mapped_column(
-        ForeignKey("agent_policy_drafts.id"), nullable=False
-    )
+    draft_id: Mapped[UUID] = mapped_column(ForeignKey("agent_policy_drafts.id"), nullable=False)
     revision: Mapped[int] = mapped_column(Integer, nullable=False)
     author_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
     source: Mapped[PolicyDraftSource] = mapped_column(
@@ -1439,9 +1668,7 @@ class AgentPolicyDraftRevision(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         nullable=False,
     )
     source_run_id: Mapped[UUID | None] = mapped_column(ForeignKey("agent_runs.id"))
-    source_tool_call_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("agent_tool_calls.id")
-    )
+    source_tool_call_id: Mapped[UUID | None] = mapped_column(ForeignKey("agent_tool_calls.id"))
     candidate_payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     candidate_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     source_request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -1535,12 +1762,8 @@ class AgentActionProposal(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     team_id: Mapped[UUID] = mapped_column(ForeignKey("teams.id"), nullable=False)
     project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id"), nullable=False)
     created_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
-    source_thread_id: Mapped[UUID] = mapped_column(
-        ForeignKey("agent_threads.id"), nullable=False
-    )
-    source_run_id: Mapped[UUID] = mapped_column(
-        ForeignKey("agent_runs.id"), nullable=False
-    )
+    source_thread_id: Mapped[UUID] = mapped_column(ForeignKey("agent_threads.id"), nullable=False)
+    source_run_id: Mapped[UUID] = mapped_column(ForeignKey("agent_runs.id"), nullable=False)
     source_tool_call_id: Mapped[UUID] = mapped_column(
         ForeignKey("agent_tool_calls.id"), nullable=False
     )
@@ -1573,9 +1796,7 @@ class AgentActionProposal(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ForeignKey("experiment_submissions.id"), nullable=True
     )
     target_state_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    base_context_id: Mapped[UUID] = mapped_column(
-        ForeignKey("project_contexts.id"), nullable=False
-    )
+    base_context_id: Mapped[UUID] = mapped_column(ForeignKey("project_contexts.id"), nullable=False)
     base_context_version: Mapped[int] = mapped_column(Integer, nullable=False)
     base_intent_id: Mapped[UUID] = mapped_column(
         ForeignKey("experiment_intents.id"), nullable=False
@@ -1588,23 +1809,17 @@ class AgentActionProposal(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     proposal_digest: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     confirmed_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"))
-    confirmed_session_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("web_sessions.id")
-    )
+    confirmed_session_id: Mapped[UUID | None] = mapped_column(ForeignKey("web_sessions.id"))
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     canceled_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"))
     canceled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     cancel_reason: Mapped[str | None] = mapped_column(Text)
-    executed_context_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("project_contexts.id")
-    )
+    executed_context_id: Mapped[UUID | None] = mapped_column(ForeignKey("project_contexts.id"))
     executed_context_version: Mapped[int | None] = mapped_column(Integer)
     executed_approval_record_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("approval_records.id")
     )
-    executed_experiment_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("experiments.id")
-    )
+    executed_experiment_id: Mapped[UUID | None] = mapped_column(ForeignKey("experiments.id"))
     execution_result: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     execution_error: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 
@@ -1639,12 +1854,8 @@ class AgentResearchReport(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     __tablename__ = "agent_research_reports"
     __table_args__ = (
         UniqueConstraint("source_run_id", name="uq_agent_research_reports_source_run"),
-        UniqueConstraint(
-            "source_tool_call_id", name="uq_agent_research_reports_source_tool_call"
-        ),
-        UniqueConstraint(
-            "final_message_id", name="uq_agent_research_reports_final_message"
-        ),
+        UniqueConstraint("source_tool_call_id", name="uq_agent_research_reports_source_tool_call"),
+        UniqueConstraint("final_message_id", name="uq_agent_research_reports_final_message"),
         Index(
             "ix_agent_research_reports_project_created",
             "project_id",
@@ -1659,16 +1870,12 @@ class AgentResearchReport(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     team_id: Mapped[UUID] = mapped_column(ForeignKey("teams.id"), nullable=False)
     project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id"), nullable=False)
     created_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
-    source_thread_id: Mapped[UUID] = mapped_column(
-        ForeignKey("agent_threads.id"), nullable=False
-    )
+    source_thread_id: Mapped[UUID] = mapped_column(ForeignKey("agent_threads.id"), nullable=False)
     source_run_id: Mapped[UUID] = mapped_column(ForeignKey("agent_runs.id"), nullable=False)
     source_tool_call_id: Mapped[UUID] = mapped_column(
         ForeignKey("agent_tool_calls.id"), nullable=False
     )
-    final_message_id: Mapped[UUID] = mapped_column(
-        ForeignKey("agent_messages.id"), nullable=False
-    )
+    final_message_id: Mapped[UUID] = mapped_column(ForeignKey("agent_messages.id"), nullable=False)
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     objective: Mapped[str] = mapped_column(Text, nullable=False)
     experiment_ids: Mapped[list[Any]] = mapped_column(JSON, nullable=False)
@@ -1704,9 +1911,7 @@ class AgentResearchMemory(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
 
     team_id: Mapped[UUID] = mapped_column(ForeignKey("teams.id"), nullable=False)
     project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id"), nullable=False)
-    report_id: Mapped[UUID] = mapped_column(
-        ForeignKey("agent_research_reports.id"), nullable=False
-    )
+    report_id: Mapped[UUID] = mapped_column(ForeignKey("agent_research_reports.id"), nullable=False)
     created_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
     finding_id: Mapped[str] = mapped_column(String(16), nullable=False)
     memory_type: Mapped[ResearchMemoryType] = mapped_column(

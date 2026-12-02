@@ -44,6 +44,9 @@ OWNER_WEB_SCOPES = frozenset(
         "experiment-plan:write",
         "experiment-plan:approve",
         "artifact:read",
+        "execution:create",
+        "execution:read",
+        "execution:start",
     }
 )
 RESEARCHER_WEB_SCOPES = frozenset(
@@ -57,6 +60,9 @@ RESEARCHER_WEB_SCOPES = frozenset(
         "experiment-plan:write",
         "experiment-plan:approve",
         "artifact:read",
+        "execution:create",
+        "execution:read",
+        "execution:start",
     }
 )
 

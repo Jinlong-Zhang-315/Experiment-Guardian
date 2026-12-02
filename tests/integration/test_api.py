@@ -26,13 +26,14 @@ async def test_health_endpoint() -> None:
 
 
 @pytest.mark.asyncio
-async def test_capabilities_exposes_exactly_seven_mcp_tools() -> None:
+async def test_capabilities_exposes_current_mcp_tools() -> None:
     transport = httpx.ASGITransport(app=create_app())
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.get("/api/v1/capabilities")
 
     assert response.status_code == 200
-    assert len(response.json()["mcp_tools"]) == 7
+    assert len(response.json()["mcp_tools"]) == 9
+    assert {"execution_prepare", "execution_get"} <= set(response.json()["mcp_tools"])
     assert "submission_get_status" in response.json()["mcp_tools"]
     assert response.json()["plan_results"] == ["PASS", "NEEDS_APPROVAL", "BLOCKED"]
     assert "不代表" in response.json()["verification_disclaimer"]
@@ -105,9 +106,7 @@ async def test_agent_sse_replays_persisted_events_and_prechecks_ownership(
             return [], AgentRunStatus.SUCCEEDED
 
     service = FakeAgentService()
-    monkeypatch.setattr(
-        agent_routes, "get_agent_conversation_service", lambda: service
-    )
+    monkeypatch.setattr(agent_routes, "get_agent_conversation_service", lambda: service)
     response = await agent_routes.stream_agent_run_events(
         project_id=project_id,
         run_id=run_id,

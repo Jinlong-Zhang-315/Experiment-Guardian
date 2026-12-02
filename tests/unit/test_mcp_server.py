@@ -28,6 +28,9 @@ async def test_mcp_exposes_formal_and_external_collaboration_tools() -> None:
         "mcp_identity_get",
         "experiment_check_plan",
         "run_manifest_create",
+        "execution_prepare",
+        "execution_get",
+        "execution_submission_prepare",
         "submission_prepare",
         "submission_finalize",
         "submission_get_status",
@@ -46,9 +49,7 @@ async def test_mcp_exposes_formal_and_external_collaboration_tools() -> None:
         assert "requester_id" not in properties
         if tool.name == "submission_finalize":
             assert set(properties) == {"submission_id", "idempotency_key"}
-    query_description = next(
-        tool.description for tool in tools if tool.name == "experiments_query"
-    )
+    query_description = next(tool.description for tool in tools if tool.name == "experiments_query")
     assert "SUMMARY" in query_description
     assert "FULL" in query_description
     assert "provenance" in query_description
@@ -60,15 +61,11 @@ async def test_mcp_exposes_strict_nested_governance_contracts() -> None:
 
     identity_output = tools["mcp_identity_get"].outputSchema
     assert identity_output is not None
-    assert {"token_id", "access_token", "token_hash"}.isdisjoint(
-        identity_output["properties"]
-    )
+    assert {"token_id", "access_token", "token_hash"}.isdisjoint(identity_output["properties"])
 
     plan_schema = tools["experiment_check_plan"].inputSchema
     plan_definitions = plan_schema["$defs"]
-    assert plan_schema["properties"]["local_attestation"] == {
-        "$ref": "#/$defs/LocalAttestation"
-    }
+    assert plan_schema["properties"]["local_attestation"] == {"$ref": "#/$defs/LocalAttestation"}
     assert set(plan_definitions["LocalAttestation"]["required"]) == {
         "working_tree_clean",
         "git_branch",
@@ -94,9 +91,7 @@ async def test_mcp_exposes_strict_nested_governance_contracts() -> None:
     assert submission_definitions["SubmissionArtifactInput"]["properties"]["provenance"] == {
         "$ref": "#/$defs/MaterialProvenance"
     }
-    assert set(
-        submission_definitions["MaterialOrigin"]["enum"]
-    ) == {
+    assert set(submission_definitions["MaterialOrigin"]["enum"]) == {
         "UNSPECIFIED",
         "CURRENT_RUN",
         "HISTORICAL_SOURCE",
@@ -378,6 +373,54 @@ def test_run_manifest_create_uses_server_authenticated_identity(
         "idempotency_key": idempotency_key,
     }
     assert result == {"schema_version": 1}
+
+
+def test_execution_tools_use_server_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    project_id = uuid4()
+    run_id = uuid4()
+    manifest_id = uuid4()
+    key = uuid4()
+    identity = RequestIdentity(
+        user_id=uuid4(),
+        team_id=uuid4(),
+        token_id=uuid4(),
+        project_id=project_id,
+        scopes=frozenset({"manifest:create", "project:read"}),
+        authentication_method="MCP_TOKEN",
+    )
+    calls: list[dict[str, object]] = []
+
+    class FakeExecutionService:
+        def create_run(self, **kwargs: object) -> SimpleNamespace:
+            calls.append(kwargs)
+            return SimpleNamespace(model_dump=lambda **_: {"execution_run_id": str(run_id)})
+
+        def get_run_for_mcp(self, **kwargs: object) -> SimpleNamespace:
+            calls.append(kwargs)
+            return SimpleNamespace(model_dump=lambda **_: {"status": "READY"})
+
+    monkeypatch.setattr(
+        server,
+        "get_identity_provider",
+        lambda: SimpleNamespace(current_identity=lambda: identity),
+    )
+    monkeypatch.setattr(server, "get_execution_service", lambda: FakeExecutionService())
+
+    assert server.execution_prepare(str(project_id), str(manifest_id), str(key)) == {
+        "execution_run_id": str(run_id)
+    }
+    assert server.execution_get(str(run_id), after_event_sequence=4, event_limit=20) == {
+        "status": "READY"
+    }
+    assert calls[0]["project_id"] == project_id
+    assert calls[0]["request"].run_manifest_id == manifest_id
+    assert calls[0]["identity"] is identity
+    assert calls[1] == {
+        "run_id": run_id,
+        "identity": identity,
+        "after_event_sequence": 4,
+        "event_limit": 20,
+    }
 
 
 def test_submission_prepare_uses_server_authenticated_identity(

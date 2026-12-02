@@ -204,6 +204,7 @@ class ArtifactType(StrEnum):
     CONFIG = "CONFIG"
     LOG = "LOG"
     RESULT = "RESULT"
+    METRIC_SERIES = "METRIC_SERIES"
     NOTE = "NOTE"
     MANIFEST = "MANIFEST"
 
@@ -396,3 +397,38 @@ class ActionProposalConfirmability(StrEnum):
 class ConfigFormat(StrEnum):
     YAML = "yaml"
     JSON = "json"
+
+
+class ExecutionRunStatus(StrEnum):
+    READY = "READY"
+    AWAITING_EXPLANATION = "AWAITING_EXPLANATION"
+    RUNNING = "RUNNING"
+    RETRY_PENDING = "RETRY_PENDING"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+    TERMINATED = "TERMINATED"
+    BLOCKED = "BLOCKED"
+
+
+class ExecutionAttemptStatus(StrEnum):
+    CREATED = "CREATED"
+    AWAITING_EXPLANATION = "AWAITING_EXPLANATION"
+    RUNNING = "RUNNING"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+    TERMINATED = "TERMINATED"
+    LOST = "LOST"
+    BLOCKED = "BLOCKED"
+
+
+class ExecutionConformanceStatus(StrEnum):
+    CONSISTENT = "CONSISTENT"
+    NON_CRITICAL_CHANGE = "NON_CRITICAL_CHANGE"
+    NEEDS_EXPLANATION = "NEEDS_EXPLANATION"
+    CRITICAL_DEVIATION = "CRITICAL_DEVIATION"
+
+
+class ExecutionFinishStatus(StrEnum):
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+    TERMINATED = "TERMINATED"
